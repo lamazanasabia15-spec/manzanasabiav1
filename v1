@@ -1,0 +1,716 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Apple,
+  CalendarDays,
+  Download,
+  Eraser,
+  Hash,
+  KeyRound,
+  Link,
+  ListChecks,
+  LogIn,
+  LogOut,
+  Printer,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  Trash2,
+  UserPlus,
+  UserX,
+} from "lucide-react";
+import { api, type ListRecord, type Student, type Teacher } from "@/lib/supabase";
+import PlanningPage from "@/components/PlanningPage";
+
+const SESSION_KEY = "profes-session";
+
+type Status = { message: string; kind: "" | "ok" | "error" };
+
+function escapeCsv(value: string): string {
+  return `"${String(value || "").replace(/"/g, '""')}"`;
+}
+
+export default function App() {
+  const [session, setSession] = useState<Teacher | null>(null);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authUser, setAuthUser] = useState("");
+  const [authPass, setAuthPass] = useState("");
+  const [authStatus, setAuthStatus] = useState<Status>({ message: "", kind: "" });
+  const [authBusy, setAuthBusy] = useState(false);
+
+  const [records, setRecords] = useState<ListRecord[]>([]);
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState<Status>({ message: "", kind: "" });
+  const [busy, setBusy] = useState(false);
+
+  const [teacher, setTeacher] = useState("");
+  const [title, setTitle] = useState("");
+  const [manualList, setManualList] = useState("");
+  const [notes, setNotes] = useState("");
+  const [notesSavedAt, setNotesSavedAt] = useState("");
+  const [linkCode, setLinkCode] = useState("");
+  const [shareStatus, setShareStatus] = useState("");
+  const [page, setPage] = useState<"lists" | "plan">("lists");
+
+  const notesTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(SESSION_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Teacher;
+        setSession(parsed);
+        setTeacher(parsed.username);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (session) {
+      loadRecords();
+      loadNotes();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return records;
+    return records.filter((r) =>
+      [
+        r.titulo,
+        r.profesor,
+        r.fecha,
+        ...r.alumnos.flatMap((a) => [a.nombre, a.notas, ...a.faltantes.map((f) => f.texto)]),
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [records, search]);
+
+  function setAuthed(t: Teacher) {
+    setSession(t);
+    localStorage.setItem(SESSION_KEY, JSON.stringify(t));
+    setTeacher(t.username);
+    setAuthPass("");
+    setAuthStatus({ message: "", kind: "" });
+  }
+
+  function logout() {
+    setSession(null);
+    setRecords([]);
+    localStorage.removeItem(SESSION_KEY);
+    setStatus({ message: "", kind: "" });
+  }
+
+  async function submitAuth(e: React.FormEvent) {
+    e.preventDefault();
+    const username = authUser.trim();
+    const password = authPass.replace(/\D/g, "");
+    if (!username || !/^\d{4}$/.test(password)) {
+      setAuthStatus({ message: "Escribe usuario y PIN de 4 dígitos.", kind: "error" });
+      return;
+    }
+    setAuthBusy(true);
+    setAuthStatus({ message: authMode === "login" ? "Entrando..." : "Creando usuario...", kind: "" });
+    const result = authMode === "login" ? await api.login(username, password) : await api.register(username, password);
+    setAuthBusy(false);
+    if (result.error || !result.data) {
+      setAuthStatus({ message: result.error || "No se pudo completar.", kind: "error" });
+      return;
+    }
+    setAuthed(result.data);
+  }
+
+  async function resetPin() {
+    const username = prompt("Escribe tu usuario.");
+    if (username === null) return;
+    const cleanUser = (username || "").trim();
+    if (!cleanUser) {
+      setAuthStatus({ message: "Escribe tu usuario.", kind: "error" });
+      return;
+    }
+    const nextPin = prompt("Escribe tu PIN nuevo de 4 dígitos.");
+    if (nextPin === null) return;
+    const cleanNext = String(nextPin).replace(/\D/g, "");
+    if (!/^\d{4}$/.test(cleanNext)) {
+      setAuthStatus({ message: "El PIN nuevo debe tener 4 dígitos.", kind: "error" });
+      return;
+    }
+    const confirmPin = prompt("Repite tu PIN nuevo.");
+    if (confirmPin === null) return;
+    if (String(confirmPin).replace(/\D/g, "") !== cleanNext) {
+      setAuthStatus({ message: "Los PIN no coinciden.", kind: "error" });
+      return;
+    }
+    setAuthStatus({ message: "Restableciendo PIN...", kind: "" });
+    const result = await api.login(cleanUser, cleanNext);
+    if (result.error || !result.data) {
+      setAuthStatus({ message: result.error || "No se pudo restablecer.", kind: "error" });
+      return;
+    }
+    setAuthed(result.data);
+    setAuthStatus({ message: "", kind: "" });
+  }
+
+  async function changePin() {
+    if (!session) return;
+    const currentPin = prompt("Escribe tu PIN actual de 4 dígitos.");
+    if (currentPin === null) return;
+    const cleanCurrent = String(currentPin).replace(/\D/g, "");
+    if (!/^\d{4}$/.test(cleanCurrent)) {
+      setStatus({ message: "PIN actual inválido.", kind: "error" });
+      return;
+    }
+    const currentHash = await api.hashPassword(session.username, cleanCurrent);
+    if (currentHash !== session.passwordHash) {
+      setStatus({ message: "PIN actual incorrecto.", kind: "error" });
+      return;
+    }
+    const nextPin = prompt("Escribe el PIN nuevo de 4 dígitos.");
+    if (nextPin === null) return;
+    const cleanNext = String(nextPin).replace(/\D/g, "");
+    if (!/^\d{4}$/.test(cleanNext) || cleanNext === cleanCurrent) {
+      setStatus({ message: "PIN nuevo inválido.", kind: "error" });
+      return;
+    }
+    const confirmPin = prompt("Repite el PIN nuevo.");
+    if (confirmPin === null) return;
+    if (String(confirmPin).replace(/\D/g, "") !== cleanNext) {
+      setStatus({ message: "Los PIN no coinciden.", kind: "error" });
+      return;
+    }
+    setStatus({ message: "Cambiando PIN...", kind: "" });
+    const result = await api.changePin(session, cleanNext);
+    if (result.error || !result.data) {
+      setStatus({ message: result.error || "No se pudo cambiar.", kind: "error" });
+      return;
+    }
+    setAuthed(result.data);
+    setStatus({ message: "PIN cambiado.", kind: "ok" });
+  }
+
+  async function deleteAccount() {
+    if (!session) return;
+    const typed = prompt("Escribe tu PIN de 4 dígitos para eliminar la cuenta.");
+    if (typed === null) return;
+    const pin = String(typed).replace(/\D/g, "");
+    if (!/^\d{4}$/.test(pin)) {
+      setStatus({ message: "PIN inválido.", kind: "error" });
+      return;
+    }
+    const hash = await api.hashPassword(session.username, pin);
+    if (hash !== session.passwordHash) {
+      setStatus({ message: "PIN incorrecto.", kind: "error" });
+      return;
+    }
+    if (!confirm("¿Eliminar definitivamente esta cuenta y todas sus listas?")) return;
+    setStatus({ message: "Eliminando cuenta...", kind: "" });
+    const result = await api.deleteAccount(session);
+    if (result.error) {
+      setStatus({ message: result.error, kind: "error" });
+      return;
+    }
+    logout();
+    setAuthStatus({ message: "Cuenta eliminada.", kind: "ok" });
+  }
+
+  async function loadRecords() {
+    if (!session) return;
+    const result = await api.listLists(session);
+    if (result.error) {
+      setStatus({ message: result.error, kind: "error" });
+      return;
+    }
+    setRecords(result.data ?? []);
+  }
+
+  async function saveList(e: React.FormEvent) {
+    e.preventDefault();
+    if (!session) return;
+    const text = manualList.trim();
+    if (!text) {
+      setStatus({ message: "Escribe alumnos con sus pendientes.", kind: "error" });
+      return;
+    }
+    setBusy(true);
+    setStatus({ message: "Guardando lista...", kind: "" });
+    const result = await api.processList(session, { manualText: text, profesor: teacher, titulo: title });
+    setBusy(false);
+    if (result.error || !result.data) {
+      setStatus({ message: result.error || "No se pudo guardar.", kind: "error" });
+      return;
+    }
+    setRecords((prev) => [result.data!, ...prev]);
+    setManualList("");
+    setTitle("");
+    setStatus({ message: "Lista creada.", kind: "ok" });
+  }
+
+  function clearForm() {
+    setManualList("");
+    setTitle("");
+    setStatus({ message: "", kind: "" });
+  }
+
+  async function toggleMissing(recordId: string, studentIndex: number, itemIndex: number, checked: boolean) {
+    if (!session) return;
+    const record = records.find((r) => r.id === recordId);
+    if (!record) return;
+    const updated = structuredClone(record) as ListRecord;
+    updated.alumnos[studentIndex].faltantes[itemIndex].hecho = checked;
+    setRecords((prev) => prev.map((r) => (r.id === recordId ? updated : r)));
+    const result = await api.updateList(session, updated);
+    if (result.error) {
+      const reverted = structuredClone(record) as ListRecord;
+      reverted.alumnos[studentIndex].faltantes[itemIndex].hecho = !checked;
+      setRecords((prev) => prev.map((r) => (r.id === recordId ? reverted : r)));
+      setStatus({ message: result.error, kind: "error" });
+    } else {
+      setStatus({ message: "Cambios guardados.", kind: "ok" });
+    }
+  }
+
+  async function deleteStudent(recordId: string, studentIndex: number) {
+    if (!session) return;
+    const record = records.find((r) => r.id === recordId);
+    if (!record) return;
+    const nombre = record.alumnos[studentIndex]?.nombre || "este alumno";
+    if (!confirm(`¿Eliminar ${nombre} de esta lista?`)) return;
+    const updated = structuredClone(record) as ListRecord;
+    updated.alumnos.splice(studentIndex, 1);
+    setRecords((prev) => prev.map((r) => (r.id === recordId ? updated : r)));
+    const result = await api.updateList(session, updated);
+    if (result.error) {
+      setRecords((prev) => prev.map((r) => (r.id === recordId ? record : r)));
+      setStatus({ message: result.error, kind: "error" });
+    }
+  }
+
+  async function deleteList(recordId: string) {
+    if (!session) return;
+    const record = records.find((r) => r.id === recordId);
+    if (!record) return;
+    if (!confirm(`¿Eliminar definitivamente "${record.titulo || "esta lista"}"?`)) return;
+    setRecords((prev) => prev.filter((r) => r.id !== recordId));
+    const result = await api.deleteList(session, recordId);
+    if (result.error) {
+      setRecords((prev) => [record, ...prev]);
+      setStatus({ message: result.error, kind: "error" });
+    } else {
+      setStatus({ message: "Lista eliminada.", kind: "ok" });
+    }
+  }
+
+  async function shareRecord(recordId: string) {
+    if (!session) return;
+    const record = records.find((r) => r.id === recordId);
+    if (!record) return;
+    if (record.shared) {
+      setStatus({ message: "Solo el dueño puede compartir esta lista.", kind: "error" });
+      return;
+    }
+    setStatus({ message: "Generando código...", kind: "" });
+    const result = await api.generateShareCode(session, recordId);
+    if (result.error || !result.data) {
+      setStatus({ message: result.error || "No se pudo generar.", kind: "error" });
+      return;
+    }
+    setRecords((prev) =>
+      prev.map((r) => (r.id === recordId ? { ...r, shareCode: result.data } : r)),
+    );
+    setStatus({ message: `Código para vincular: ${result.data}`, kind: "ok" });
+  }
+
+  async function linkList() {
+    if (!session) return;
+    const code = linkCode.replace(/\D/g, "").slice(0, 3);
+    if (!/^\d{3}$/.test(code)) {
+      setShareStatus("Escribe un código de 3 dígitos.");
+      return;
+    }
+    setShareStatus("Vinculando lista...");
+    const result = await api.linkList(session, code);
+    if (result.error || !result.data) {
+      setShareStatus(result.error || "No se pudo vincular.");
+      return;
+    }
+    setRecords((prev) => {
+      const existing = prev.findIndex((r) => r.id === result.data!.id);
+      if (existing >= 0) {
+        const copy = [...prev];
+        copy[existing] = result.data!;
+        return copy;
+      }
+      return [result.data!, ...prev];
+    });
+    setLinkCode("");
+    setShareStatus("Lista vinculada.");
+  }
+
+  function exportCsv() {
+    const rows: string[][] = [["Lista", "Profesor", "Fecha", "Alumno", "Pendiente", "Notas"]];
+    filtered.forEach((record) => {
+      (record.alumnos || []).forEach((alumno: Student) => {
+        const faltantes = alumno.faltantes.length ? alumno.faltantes : [{ texto: "", hecho: false }];
+        faltantes.forEach((f) => {
+          rows.push([
+            record.titulo,
+            record.profesor,
+            record.fecha,
+            alumno.nombre,
+            `${f.texto} (${f.hecho ? "Hecho" : "Pendiente"})`,
+            alumno.notas || "",
+          ]);
+        });
+      });
+    });
+    const csv = rows.map((row) => row.map(escapeCsv).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "alumnos-pendientes.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function notesKey() {
+    return `profes-notas-${session?.id || "anon"}`;
+  }
+
+  function loadNotes() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(notesKey()) || "{}");
+      setNotes(saved.personalNotes || "");
+      setNotesSavedAt(saved.updatedAt ? `Guardado ${new Date(saved.updatedAt).toLocaleString("es-ES")}` : "");
+    } catch {
+      setNotesSavedAt("");
+    }
+  }
+
+  function saveNotesSoon() {
+    if (notesTimer.current) window.clearTimeout(notesTimer.current);
+    notesTimer.current = window.setTimeout(() => {
+      const payload = { personalNotes: notes, updatedAt: new Date().toISOString() };
+      localStorage.setItem(notesKey(), JSON.stringify(payload));
+      setNotesSavedAt(`Guardado ${new Date(payload.updatedAt).toLocaleString("es-ES")}`);
+    }, 300);
+  }
+
+  function clearNotes() {
+    setNotes("");
+    localStorage.removeItem(notesKey());
+    setNotesSavedAt("Pendientes borrados");
+  }
+
+  const statusClass = status.kind === "error" ? "text-[var(--danger)]" : status.kind === "ok" ? "text-[var(--accent-dark)]" : "text-[var(--muted)]";
+
+  if (!session) {
+    return (
+      <main className="relative w-full max-w-[1240px] mx-auto px-4 py-6">
+        <header className="grid gap-4 p-5 mb-5 border border-[var(--line)] rounded-lg bg-gradient-to-br from-white to-[var(--bg-2)]">
+          <div className="flex items-center gap-3">
+            <div className="w-16 h-16 rounded-xl bg-[var(--accent)] text-white grid place-items-center shadow-md">
+              <Apple size={32} />
+            </div>
+            <div>
+              <h1 className="text-3xl font-black tracking-tight">La manzanita sabia</h1>
+              <p className="text-[var(--muted)] font-semibold">Plataforma de profes</p>
+            </div>
+          </div>
+        </header>
+
+        <section className="panel max-w-md mx-auto">
+          <div className="flex gap-2 mb-4">
+            <button
+              className={`btn flex-1 ${authMode === "login" ? "btn-primary" : ""}`}
+              onClick={() => setAuthMode("login")}
+              type="button"
+            >
+              <LogIn size={16} /> Entrar
+            </button>
+            <button
+              className={`btn flex-1 ${authMode === "register" ? "btn-primary" : ""}`}
+              onClick={() => setAuthMode("register")}
+              type="button"
+            >
+              <UserPlus size={16} /> Crear usuario
+            </button>
+          </div>
+          <form onSubmit={submitAuth} className="grid gap-3">
+            <input
+              className="field"
+              type="text"
+              autoComplete="username"
+              placeholder="Nombre de usuario"
+              value={authUser}
+              onChange={(e) => setAuthUser(e.target.value)}
+              required
+            />
+            <input
+              className="field"
+              type="password"
+              inputMode="numeric"
+              pattern="[0-9]{4}"
+              maxLength={4}
+              autoComplete={authMode === "login" ? "current-password" : "new-password"}
+              placeholder="PIN de 4 dígitos"
+              value={authPass}
+              onChange={(e) => setAuthPass(e.target.value.replace(/\D/g, "").slice(0, 4))}
+              required
+            />
+            <button className="btn btn-primary" type="submit" disabled={authBusy}>
+              {authBusy ? <span className="spinner" /> : authMode === "login" ? <LogIn size={16} /> : <UserPlus size={16} />}
+              {authMode === "login" ? "Entrar" : "Crear usuario"}
+            </button>
+            <button className="btn" type="button" onClick={resetPin}>
+              <RotateCcw size={16} /> Restablecer PIN
+            </button>
+          </form>
+          {authStatus.message && (
+            <p className={`mt-3 text-sm font-bold ${authStatus.kind === "error" ? "text-[var(--danger)]" : authStatus.kind === "ok" ? "text-[var(--accent-dark)]" : "text-[var(--muted)]"}`}>
+              {authStatus.message}
+            </p>
+          )}
+        </section>
+
+        <footer className="mt-5 text-center text-[var(--muted)] text-sm font-semibold">
+          Tus listas y pendientes, siempre a mano.
+        </footer>
+      </main>
+    );
+  }
+
+  return (
+    <main className="relative w-full max-w-[1240px] mx-auto px-4 py-6">
+      <header className="grid gap-4 p-5 mb-5 border border-[var(--line)] rounded-lg bg-gradient-to-br from-white to-[var(--bg-2)] no-print">
+        <div className="flex items-center justify-between gap-4 flex-wrap">
+          <div className="flex items-center gap-3">
+            <div className="w-16 h-16 rounded-xl bg-[var(--accent)] text-white grid place-items-center shadow-md">
+              <Apple size={32} />
+            </div>
+            <div>
+              <h1 className="text-3xl font-black tracking-tight">La manzanita sabia</h1>
+              <p className="text-[var(--muted)] font-semibold">Plataforma de profes</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-sm font-bold text-[var(--muted)]">Usuario: {session.username}</span>
+            <button className="btn" onClick={loadRecords} title="Actualizar">
+              <RefreshCw size={16} /> Actualizar
+            </button>
+            <button className="btn" onClick={changePin} title="Cambiar PIN">
+              <KeyRound size={16} /> PIN
+            </button>
+            <button className="btn btn-danger btn-icon" onClick={deleteAccount} title="Eliminar cuenta">
+              <UserX size={16} />
+            </button>
+            <button className="btn" onClick={logout} title="Salir">
+              <LogOut size={16} /> Salir
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <nav className="flex gap-2 mb-5 no-print">
+        <button
+          className={`btn ${page === "lists" ? "btn-primary" : ""}`}
+          onClick={() => setPage("lists")}
+        >
+          <ListChecks size={16} /> Mis listas
+        </button>
+        <button
+          className={`btn ${page === "plan" ? "btn-primary" : ""}`}
+          onClick={() => setPage("plan")}
+        >
+          <CalendarDays size={16} /> Planificación
+        </button>
+      </nav>
+
+      {page === "plan" ? (
+        <PlanningPage session={session} />
+      ) : (
+        <>
+      <div className="grid gap-4 lg:grid-cols-2 no-print">
+        <section className="panel">
+          <h2 className="text-lg font-black mb-3">Nueva lista</h2>
+          <form onSubmit={saveList} className="grid gap-3">
+            <input
+              className="field"
+              type="text"
+              placeholder="Nombre del profesor"
+              value={teacher}
+              onChange={(e) => setTeacher(e.target.value)}
+            />
+            <input
+              className="field"
+              type="text"
+              placeholder="Curso, grupo o fecha"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+            <textarea
+              className="field min-h-[140px]"
+              placeholder={"Una línea por alumno. Ej:\nAna: prueba y mapa\nLuis: tarea de ciencias, autorización\nMarta: pendiente sin detalle"}
+              value={manualList}
+              onChange={(e) => setManualList(e.target.value)}
+            />
+            <div className="flex gap-2">
+              <button className="btn btn-primary flex-1" type="submit" disabled={busy}>
+                {busy ? <span className="spinner" /> : <Save size={16} />} Guardar lista
+              </button>
+              <button className="btn" type="button" onClick={clearForm}>
+                <Eraser size={16} /> Limpiar
+              </button>
+            </div>
+          </form>
+          {status.message && <p className={`mt-3 text-sm font-bold ${statusClass}`}>{status.message}</p>}
+        </section>
+
+        <section className="panel">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-lg font-black">Pendientes escritos</h2>
+            <button className="btn btn-danger btn-icon" onClick={clearNotes} title="Borrar pendientes">
+              <Trash2 size={16} />
+            </button>
+          </div>
+          <textarea
+            className="field min-h-[100px]"
+            placeholder={"Ej: Revisar exámenes\nEnviar aviso al grupo"}
+            value={notes}
+            onChange={(e) => {
+              setNotes(e.target.value);
+              saveNotesSoon();
+            }}
+          />
+          {notesSavedAt && <p className="mt-2 text-xs font-bold text-[var(--muted)]">{notesSavedAt}</p>}
+
+          <h2 className="text-lg font-black mt-5 mb-2">Listas compartidas</h2>
+          <div className="flex gap-2">
+            <input
+              className="field min-h-[52px] text-lg tracking-[0.4em] text-center font-black"
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]{3}"
+              maxLength={3}
+              placeholder="123"
+              value={linkCode}
+              onChange={(e) => setLinkCode(e.target.value.replace(/\D/g, "").slice(0, 3))}
+            />
+            <button className="btn" onClick={linkList}>
+              <Link size={16} /> Vincular
+            </button>
+          </div>
+          {shareStatus && <p className="mt-2 text-xs font-bold text-[var(--muted)]">{shareStatus}</p>}
+        </section>
+      </div>
+
+      <div className="flex gap-2 mt-5 mb-3 flex-wrap no-print">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]" />
+          <input
+            className="field pl-9"
+            type="search"
+            placeholder="Buscar alumno o pendiente"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+        <button className="btn" onClick={exportCsv}>
+          <Download size={16} /> CSV
+        </button>
+        <button className="btn" onClick={() => window.print()}>
+          <Printer size={16} /> Imprimir
+        </button>
+      </div>
+
+      <div className="panel overflow-hidden">
+        {filtered.length === 0 ? (
+          <p className="py-10 text-center text-[var(--muted)] font-bold">Sin listas guardadas</p>
+        ) : (
+          filtered.map((record) => {
+            const totalPendientes = record.alumnos.reduce((sum, a) => sum + a.faltantes.length, 0);
+            return (
+              <article key={record.id} className="border-t border-[var(--line)] first:border-t-0">
+                <div className="flex items-center gap-3 p-4 flex-wrap bg-gradient-to-b from-white to-[#fbfdfc]">
+                  <div className="flex-1 min-w-0">
+                    <h2 className="text-lg font-black break-words">{record.titulo || "Lista sin título"}</h2>
+                    <p className="text-[var(--muted)] text-sm font-semibold mt-1">
+                      {[record.profesor, record.fecha].filter(Boolean).join(" · ")}
+                    </p>
+                  </div>
+                  <span className="badge">
+                    {record.shared ? "Compartida · " : ""}{record.alumnos.length} alumnos · {totalPendientes} pendientes
+                  </span>
+                  <button className="btn btn-icon" title="Código para compartir" onClick={() => shareRecord(record.id)}>
+                    <Hash size={16} /> {record.shareCode ? <span className="font-mono text-[var(--accent-dark)]">{record.shareCode}</span> : null}
+                  </button>
+                  {!record.shared && (
+                    <button className="btn btn-danger btn-icon" title="Eliminar lista" onClick={() => deleteList(record.id)}>
+                      <Trash2 size={16} />
+                    </button>
+                  )}
+                </div>
+                <div className="px-4 pb-4 grid gap-2">
+                  {record.alumnos.map((alumno, ai) => (
+                    <div key={ai} className="grid gap-2 p-3 border border-[var(--line)] rounded-lg bg-[#fbfdfc] sm:grid-cols-[minmax(130px,220px)_1fr_auto]">
+                      <div className="font-black break-words">{alumno.nombre || "No legible"}</div>
+                      <div>
+                        {alumno.faltantes.length === 0 ? (
+                          <span className="check-cell">Sin pendiente claro</span>
+                        ) : alumno.faltantes.length < 2 ? (
+                          alumno.faltantes.map((item, ii) => (
+                            <label key={ii} className={`check-cell ${item.hecho ? "done" : ""}`}>
+                              <input
+                                type="checkbox"
+                                checked={item.hecho}
+                                onChange={(e) => toggleMissing(record.id, ai, ii, e.target.checked)}
+                              />
+                              <span>{item.texto}</span>
+                            </label>
+                          ))
+                        ) : (
+                          <details className="border border-[#efcf8f] rounded-lg bg-[var(--amber-soft)] overflow-hidden">
+                            <summary className="min-h-[40px] p-2 text-[#794600] cursor-pointer text-sm font-black">
+                              {alumno.faltantes.length} pendientes · {alumno.faltantes.filter((f) => f.hecho).length} completados
+                            </summary>
+                            <div className="grid gap-2 p-2">
+                              {alumno.faltantes.map((item, ii) => (
+                                <label key={ii} className={`check-cell ${item.hecho ? "done" : ""}`}>
+                                  <input
+                                    type="checkbox"
+                                    checked={item.hecho}
+                                    onChange={(e) => toggleMissing(record.id, ai, ii, e.target.checked)}
+                                  />
+                                  <span>{item.texto}</span>
+                                </label>
+                              ))}
+                            </div>
+                          </details>
+                        )}
+                      </div>
+                      <button className="btn btn-danger btn-icon self-start" title="Eliminar alumno" onClick={() => deleteStudent(record.id, ai)}>
+                        <Trash2 size={16} />
+                      </button>
+                      {alumno.notas && <p className="text-[var(--muted)] text-sm sm:col-span-2 sm:col-start-2">{alumno.notas}</p>}
+                    </div>
+                  ))}
+                </div>
+              </article>
+            );
+          })
+        )}
+      </div>
+
+      <footer className="mt-5 text-center text-[var(--muted)] text-sm font-semibold no-print">
+        Tus listas y pendientes, siempre a mano.
+      </footer>
+        </>
+      )}
+    </main>
+  );
+}
